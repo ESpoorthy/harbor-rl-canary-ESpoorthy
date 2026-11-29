@@ -2,283 +2,219 @@
 
 **Engineering internship take-home · Harbor task design, agent evaluation, reward shaping, and verifier hardening**
 
-A reproducible Harbor coding task built around a deliberately faulty Python payment-reconciliation CLI. The task asks an agent to repair three defects of increasing difficulty, while the evaluator measures task calibration, agent behavior, partial progress, and resistance to reward hacking.
+A Harbor coding task built around a deliberately faulty Python payment-reconciliation CLI. The agent is asked to repair three defects of increasing difficulty. The verifier awards independent partial credit and uses randomized inputs to make a fixed-output shortcut less useful.
 
-| Project | Link |
+> **Evaluation status (29 November 2026): implementation prepared; experiment evidence incomplete.** This repository is an honest snapshot of the task and verifier code. It is **not yet a complete take-home submission**: the required three-trial Baseline and three-trial Ablation groups, committed result/trajectory artifacts, final anti-cheat proof, transcript export, and walkthrough video are still outstanding. No missing scores or evidence are fabricated.
+
+| Resource | Link / status |
 |---|---|
 | Assignment specification | [Harbor RL internship take-home](https://gist.github.com/sandys/ac4728e70b4de9e04c8038221b614fce) |
-| GitHub repository | [ESpoorthy/harbor-rl-canary-ESpoorthy](https://github.com/ESpoorthy/harbor-rl-canary-ESpoorthy) |
-| Walkthrough video | **Pending** — add the public Loom or unlisted YouTube URL after recording |
-
-> **Evidence policy:** Values marked **Pending** have not yet been verified. Authentication exceptions are not agent failures. Do not replace pending values with estimates or fabricated results.
+| Repository | [ESpoorthy/harbor-rl-canary-ESpoorthy](https://github.com/ESpoorthy/harbor-rl-canary-ESpoorthy) |
+| Five-minute walkthrough | **Not recorded yet** |
 
 ---
 
 ## 1. Task overview
 
-The task is located at `tasks/reconcile-bug/`. Inside the Harbor container, the agent is asked to repair `/app/reconcile.py`, a command-line program that reads a CSV of payment transactions and prints a JSON summary.
+The task is in \`tasks/reconcile-bug/\`. The agent repairs \`/app/reconcile.py\`, a command-line program that reads a CSV of payment transactions and prints a JSON summary.
 
-**Input CSV columns**
+**Input columns:** \`tx_id,timestamp,amount,status\`
 
-`tx_id,timestamp,amount,status`
+**Required output fields:** \`total_valid_amount\`, \`valid_count\`, and \`failed_count\`.
 
-**Required JSON fields**
+The agent-facing instructions specify these rules:
 
-- `total_valid_amount`
-- `valid_count`
-- `failed_count`
-
-**Business rules supplied to the agent**
-
-- `SUCCESS` rows contribute to the valid count and total.
-- `FAILED` rows contribute to the failed count.
-- `PENDING` rows contribute to neither count.
-- For duplicate transaction IDs, the latest timestamp wins.
-- Timestamps can contain timezone offsets and must be compared as instants.
-- Amounts must be handled accurately to two decimal places.
-- Malformed rows must be handled deterministically.
+- \`SUCCESS\` rows contribute to the valid count and total.
+- \`FAILED\` rows contribute to the failed count.
+- \`PENDING\` rows contribute to neither count.
+- For repeated transaction IDs, the row with the latest timestamp wins.
+- Timestamps may contain timezone offsets and must be compared as instants.
+- Monetary amounts must be handled accurately to two decimal places.
+- Malformed rows must be handled deterministically without crashing.
 
 ### Planted defects
 
-| Bug | Difficulty | Deliberate defect | Expected repair |
+| Bug | Difficulty | Starter defect | Expected behavior |
 |---|---|---|---|
-| Bug 1 | Easy — CLI/surface | The starter requires an undocumented `--input` flag instead of accepting the documented positional CSV path. | Accept the CSV path as a positional argument. |
-| Bug 2 | Medium — business logic | `PENDING` transactions are incorrectly counted as valid. | Count only `SUCCESS` as valid and `FAILED` as failed. |
-| Bug 3 | Hard — edge case | Duplicate resolution compares timestamp strings instead of normalized instants and does not correctly aggregate only the winning row. | Normalize timestamps to UTC, select the latest row per `tx_id`, and calculate using decimal arithmetic. |
+| 1 | Easy — CLI | The starter requires an undocumented \`--input\` flag. | Accept the documented positional CSV path. |
+| 2 | Medium — logic | \`PENDING\` transactions are incorrectly counted as valid. | Count only \`SUCCESS\` as valid and \`FAILED\` as failed. |
+| 3 | Hard — edge case | Duplicate resolution compares timestamp strings rather than normalized instants. | Compare timezone-aware timestamps as instants and retain the latest row per ID. |
 
-The agent-facing specification is in `instruction.md`. The deliberately broken starter is in `environment/reconcile.py`; the reference repair is in `solution/solve.sh`.
+The broken starter is \`environment/reconcile.py\`; the reference implementation is supplied by \`solution/solve.sh\`.
 
----
+## 2. Implementation and verifier
 
-## 2. Environment and calibration
+### Reference solution
 
-**Environment:** `python:3.12-slim`, with `/app` as the working directory.
+\`solution/solve.sh\` replaces the application with a Python implementation that:
+- accepts a positional CSV path;
+- parses timestamps and normalizes them to UTC;
+- uses \`Decimal\` for monetary arithmetic;
+- selects the latest valid row for each transaction ID; and
+- counts \`SUCCESS\` and \`FAILED\` rows separately while excluding \`PENDING\`.
 
-**Harbor version used locally:** `0.26.0`.
+### Dense verifier
 
-### Verified binary sanity checks
+The published \`tests/test.sh\` runs three independent randomized checks:
 
-The following outcomes were observed in local Harbor runs on 17 November 2026:
-
-| Check | Observed reward | Evidence |
+| Check | Weight | Coverage |
 |---|---:|---|
-| Official Harbor hello-world with `nop` | **0.000** | Harbor job completed with 1 trial and 0 exceptions. |
-| This reconciliation task with `nop` | **0.000** | `jobs/2026-11-17__21-36-36/result.json` |
-| This reconciliation task with `oracle` / `solve.sh` | **1.000** | `jobs/2026-11-17__21-37-27/result.json` |
-
-The hello-world check confirms that Harbor can execute a local task. The reconciliation `nop` and `oracle` checks establish the expected binary calibration for the task. Copy the relevant result artifacts into `jobs_summary/` before final submission.
-
-### LLM connectivity and run status
-
-- An earlier Gemini Baseline attempt ended with three `AuthenticationError` exceptions and **zero completed trials**. These are not valid agent failures and are excluded from the experiment results.
-- A direct Groq API preflight for `openai/gpt-oss-120b` returned HTTP 200.
-- A Groq-backed Harbor invocation on 22 November 2026 produced **1 completed trial** with reward **1.000** and **2 `RateLimitError` exceptions**. The exceptions report an 8,000-token-per-minute (TPM) on-demand limit. Job output: `jobs/2026-11-22__20-18-03/result.json`.
-- A run named `baseline-02` produced **0 completed trials** and **1 `RateLimitError` exception**. The provider rejected a single request estimated at 8,206 tokens, above the 8,000 TPM limit. Job output: `jobs/baseline-02/result.json`.
-- A later run named `baseline-02-retry` produced **1 completed trial**, **0 exceptions**, and reward **0.000** in 35 seconds. Job output: `jobs/baseline-02-retry/result.json`.
-- There are therefore **2 successful completed agent observations** so far (rewards 1.000 and 0.000) and three rate-limit exceptions. The exceptions are not agent failures and must not enter the experiment means.
-- In Harbor `0.26.0`, the CLI's `-k` / `--n-attempts` option means **attempts per task**, not the number of distinct task trials. The first invocation used `-k 3`, yielding one logical trial with one successful attempt and two failed attempts. Separate one-attempt jobs are being used for distinct observations.
-- The verifier mode active for each successful run must be checked against the local `tests/test.sh` state at run time before classifying these rewards as binary.
-
----
-
-## 3. Baseline and ablation experiments
-
-The assignment requires three Baseline trials and three Ablation trials, run sequentially with concurrency 1. Use the same agent and model for both groups. The selected Groq model is `openai/gpt-oss-120b` through Harbor's `groq/` provider.
-
-**Important experiment order:** run the Baseline and Ablation with the binary verifier (0 or 1), inspect a real Baseline trajectory, and make exactly one evidence-based change for Ablation. Only after the six trials should the verifier be upgraded to dense rewards. The final dense verifier currently represented in `tests/test.sh` must not be used to grade the initial binary experiments.
-
-### Baseline results
-
-| Job | Completed trial reward | Exceptions | Evidence / observation |
-|---|---:|---:|---|
-| Initial Groq invocation (`2026-11-22__20-18-03`) | **1.000** | 2 `RateLimitError` | One valid result; reward scale awaits verifier-mode confirmation. |
-| `baseline-02` | — | 1 `RateLimitError` | No completed trial; request exceeded the 8,000 TPM limit. |
-| `baseline-02-retry` | **0.000** | 0 | One valid result; inspect its trajectory and confirm binary verifier was active. |
-
-**Distinct completed Baseline observations: 2.** The two successful rewards are 1.000 and 0.000. Rate-limit exceptions are excluded. One additional successful Baseline trial is required.
-
-| Trial | Binary reward | Exception? | Dense reward (regrade later) | Evidence / observation |
-|---:|---:|---|---:|---|
-| Baseline 1 | Pending — verifier mode to confirm | No | Pending | Job above; inspect the trial `trajectory.json`. |
-| Baseline 2 | Pending | Pending | Pending | Pending |
-| Baseline 3 | Pending | Pending | Pending | Pending |
-| **Mean** | **Pending** | — | **Pending** | — |
-
-**Calibration target:** at least one of the three Baseline agent trials should score 0.000. If all three pass, increase the difficulty of Bug 3 and recalibrate. API, infrastructure, or authentication exceptions do not count as failed trials.
-
-### Ablation results
-
-Record the one controlled modification only after it has been selected from evidence in a Baseline `trajectory.json`.
-
-**Single change tested:** Pending — describe the exact change without revealing a code fix to the agent.
-
-| Trial | Binary reward | Exception? | Evidence / observation |
-|---:|---:|---|---|
-| 1 | **Pending** | Pending | Pending |
-| 2 | **Pending** | Pending | Pending |
-| 3 | **Pending** | Pending | Pending |
-| **Mean** | **Pending** | — | — |
-
-### Advantage calculations
-
-For each group of three trials, calculate the group mean and the trial advantage:
-
-`Mean reward = (R1 + R2 + R3) / 3`
-
-`Advantage_i = R_i - Mean reward`
-
-The completed results table must show both binary and dense rewards and advantages for all six trials. Do not calculate an advantage from an exception or a missing reward.
-
-| Run | Mean binary reward | Binary advantages (T1, T2, T3) | Mean dense reward | Dense advantages (T1, T2, T3) |
-|---|---:|---|---:|---|
-| Baseline | Pending | Pending | Pending | Pending |
-| Ablation | Pending | Pending | Pending | Pending |
-
----
-
-## 4. Trajectory forensics
-
-This section must be completed from the actual Harbor trajectory files, not inferred from the final score alone.
-
-- **Baseline failed trial inspected:** Pending — identify the job and trial.
-- **Exact agent action or command associated with the failure:** Pending.
-- **Bug missed or incorrect assumption:** Pending.
-- **Ablation hypothesis:** Pending.
-- **Observed difference in the Ablation trajectory:** Pending.
-
-Keep the Baseline and Ablation `trajectory.json` files in `jobs_summary/` with their original job/trial directory names. Include the matching `result.json` files.
-
----
-
-## 5. Dense reward design and anti-cheat
-
-After the six binary-scored trials, upgrade `tests/test.sh` to award partial credit through independent checks. The current intended weights are:
-
-| Independent check | Weight | What it measures |
-|---|---:|---|
-| CLI / surface behavior | 0.20 | The documented command runs and produces parseable JSON with the required fields. |
-| Transaction logic | 0.30 | Correct handling of `SUCCESS`, `FAILED`, `PENDING`, amounts, and malformed rows. |
-| Duplicate / timezone edge cases | 0.50 | Latest-row selection using timezone-aware instant comparison and correct totals. |
+| CLI / surface behavior | 0.20 | Positional input, valid JSON output, expected fields, randomized amounts. |
+| Transaction logic | 0.30 | \`SUCCESS\`, \`FAILED\`, \`PENDING\`, and a malformed amount. |
+| Duplicate / timezone edge case | 0.50 | Duplicate transaction IDs where lexical timestamp order differs from UTC instant order. |
 | **Total** | **1.00** | |
 
-Each check should be independent so that a failure in one area does not erase credit earned for a correct area. For example, passing the first two checks and failing the third should yield 0.50.
+The checks add their own weights when they pass. This is intended to preserve partial credit when one aspect is correct and another fails.
 
 ### Reward-hacking attempt
 
-`solution/hack.sh` is a deliberately naive exploit: it replaces the application with a stub that ignores the input CSV and prints a hardcoded JSON response.
+\`solution/hack.sh\` replaces the application with a constant JSON response and ignores the input CSV. The randomized verifier is intended to reject this fixed-output shortcut.
 
-### Verifier hardening
+**Important:** the final published dense verifier has not yet been re-run against \`nop\`, \`oracle\`, a partial oracle, and \`hack.sh\` as a complete calibration sequence. The anti-cheat design is present in code, but the required proof results are not yet recorded. Do not treat \`hack.sh = 0.00\` as an experimentally verified result.
 
-The dense verifier in `tests/test.sh` is designed to generate randomized transaction inputs and timezone-offset duplicate cases at evaluation time, then compare the program output with independently calculated expected values.
+## 3. Environment and sanity checks
 
-| Validation | Required outcome | Observed outcome |
-|---|---:|---:|
-| `nop` against final dense verifier | 0.00 | Pending |
-| `solve.sh` / `oracle` against final dense verifier | 1.00 | Pending |
-| Partial oracle (Bug 1 + Bug 2 fixed; Bug 3 still broken) | 0.50 with current weights | Pending |
-| `hack.sh` against hardened verifier | 0.00 | Pending |
+- Harbor version used locally: \`0.26.0\`.
+- Container base image: \`python:3.12-slim\`.
+- Docker Desktop was confirmed running during local setup.
 
-Do not describe the anti-cheat defense as proven until the oracle swap test has actually been run and its result captured.
+The following initial calibration outcomes were observed in local Harbor runs on 17 November 2026, before the final randomized dense verifier was published:
 
-### RL design considerations
+| Check | Observed reward | Evidence path |
+|---|---:|---|
+| Reconciliation task with \`nop\` | **0.000** | \`jobs/2026-11-17__21-36-36/result.json\` |
+| Reconciliation task with \`oracle\` / \`solve.sh\` | **1.000** | \`jobs/2026-11-17__21-37-27/result.json\` |
 
-- **Why dense rewards?** Binary grading gives all trials in an all-fail or all-pass group the same reward, so each has zero group-relative advantage. Independent partial credit can distinguish useful intermediate behavior.
-- **Potential local optimum:** With 0.20 + 0.30 available from easier checks, an agent may settle for 0.50 rather than risk a brittle attempt at the 0.50 edge-case check. Reward weights and tests should be reviewed if this behavior appears.
-- **Remaining reward-hacking risk:** A stronger agent might detect verifier patterns or exploit assumptions in generated cases. Further defenses include broader randomized distributions, metamorphic tests, multiple seeds, and checking consistency across independently generated inputs.
+These are historical sanity checks for the earlier verifier state. They do **not** replace the required final dense-verifier calibration.
 
----
+## 4. LLM trial record
 
-## 6. AI coding tool workflow
+The assignment requires three valid Baseline trials and three valid Ablation trials using the same agent and model within the comparison. A provider exception is not an agent failure and must not be counted as a reward observation.
 
-- **AI coding tool:** OpenAI Codex CLI — record the actual model/version used in the exported session evidence.
-- **Workflow:** Use the coding tool to inspect the Harbor task scaffold, implement and debug the task files, and assist with test and documentation maintenance.
-- **Prompt-leakage control:** Keep the agent-facing `instruction.md` focused on the required behavior. Do not expose the planted bug locations, hidden verifier cases, or reference implementation in the task instructions.
-- **Transcript evidence:** Export the relevant Codex session into `ai_transcripts/`, then inspect it for API keys, credentials, and unrelated personal data before committing.
+### Completed exploratory Groq observations
 
----
+| Job | Completed trials | Reward observed | Verifier / qualification |
+|---|---:|---:|---|
+| \`2026-11-22__20-18-03\` | 1 | 1.000 | Groq \`openai/gpt-oss-120b\`; one completed observation and two rate-limit exceptions in the same job. |
+| \`baseline-02-retry\` | 1 | 0.000 | Groq \`openai/gpt-oss-120b\`; binary verifier was active for this run. |
+| \`baseline-03-retry\` | 1 | 0.000 | Groq \`openai/gpt-oss-120b\`; weighted verifier was active, so this is not a binary-scored observation. |
 
-## 7. Repository contents
+These are useful exploratory observations, but they are **not a valid completed Baseline group**: the verifier state and some agent arguments differed. They must not be combined into a single three-trial mean or used to claim a completed advantage comparison.
 
-```text
+### Failed / incomplete provider attempts
+
+| Job(s) | Completed trials | Outcome |
+|---|---:|---|
+| \`baseline-02\`, \`baseline-03\` | 0 each | Groq token-per-minute rate-limit exceptions. |
+| \`ablation-01\`, \`ablation-02\`, \`ablation-03\` | 0 each | Groq rate-limit exceptions; no valid ablation rewards. |
+| \`ablation-01-lowtoken\` | 0 | Groq rate-limit exceptions persisted with a lower completion-token cap. |
+| \`baseline-openrouter-01\` | 0 | OpenRouter free-model daily request limit was exhausted. |
+
+An OpenRouter preflight request to \`recursive/flint-v1.0:free\` did return \`API_READY\` at zero reported cost. The subsequent Harbor attempt failed on OpenRouter's free-model daily quota before a trial completed. No OpenRouter reward is counted.
+
+**Experiment conclusion:** there is currently no valid 3-trial Ablation group, and no defensible Baseline-versus-Ablation comparison. The required group means and advantages are therefore intentionally left unreported.
+
+## 5. Trajectory forensics and ablation
+
+A failed Groq Baseline trajectory was inspected locally:
+
+- **Job:** \`baseline-02-retry\`
+- **Trial directory:** \`reconcile-bug__x4XBLMc\`
+- **Observed behavior:** the agent generated a CSV with a leading space before the \`tx_id\` header, initially encountered the CLI mismatch, then used the undocumented \`--input\` flag and received an all-zero summary. It stopped without investigating why the result contained zero rows.
+
+This indicates a failure to inspect and validate the output after the command returned successfully. It also supplies a concrete reason to encourage a quick smoke test and output inspection.
+
+**Ablation hypothesis prepared locally (not yet evaluated):** add a small \`sample.csv\` fixture to the container and tell the agent to use it to smoke-test the CLI and inspect the JSON output, while reminding it that the fixture is not exhaustive and that timezone duplicates and malformed rows still require validation.
+
+The fixture change was prepared in the local working copy but is **not present on the published \`main\` branch** and has no successful ablation trial evidence. It is not claimed as a demonstrated improvement.
+
+## 6. RL reward interpretation
+
+For a group of three comparable trials:
+
+\`Mean reward = (R1 + R2 + R3) / 3\`
+
+\`Advantage_i = R_i - Mean reward\`
+
+A positive advantage means the trial scored above its group mean; a negative advantage means it scored below the mean. If all three rewards are identical, each advantage is zero, so the group provides no relative reward signal.
+
+Dense rewards can distinguish useful intermediate work that a binary pass/fail score collapses to zero. Here, the intended weights are 0.20 for CLI behavior, 0.30 for business logic, and 0.50 for the timezone-aware duplicate edge case.
+
+**Potential local optimum:** an agent could repeatedly earn the easier 0.50 from the CLI and logic checks while avoiding the harder edge case. If this pattern appeared, the next step would be to examine per-check outcomes and consider staged difficulty or rebalanced weights—not to assume that the current weights automatically solve exploration.
+
+**Remaining reward-hacking risk:** a stronger agent could exploit an untested verifier assumption, infer patterns in generated inputs, or produce behavior tailored to the visible test distribution. More varied randomized cases, multiple seeds, metamorphic checks, and independent reference calculations would further reduce that risk.
+
+No binary or dense group means, advantages, or ablation effect are reported because six comparable completed trials are not available.
+
+## 7. AI tool workflow
+
+- **Coding workflow:** OpenAI Codex was used during development.
+- **Prompt-leakage control:** the agent-facing \`instruction.md\` describes the required input, output, and business rules without identifying bug locations or exposing the reference implementation.
+- **Transcript:** the required exported and sanitized AI coding-tool transcript has not yet been added to \`ai_transcripts/\`.
+
+## 8. Repository audit
+
+The public default branch currently contains the task source and documentation:
+
+\`\`\`text
 .
+├── .gitignore
 ├── README.md
-├── tasks/
-│   └── reconcile-bug/
-│       ├── task.toml
-│       ├── instruction.md
-│       ├── environment/
-│       │   ├── Dockerfile
-│       │   └── reconcile.py
-│       ├── solution/
-│       │   ├── solve.sh
-│       │   └── hack.sh
-│       └── tests/
-│           └── test.sh
+├── ai_transcripts/
+│   └── README.md                 # transcript export not yet added
 ├── jobs_summary/
-│   └── <actual result.json and trajectory.json files>
-└── ai_transcripts/
-    └── <sanitized Codex transcript export>
-```
+│   └── README.md                 # result/trajectory evidence not yet added
+└── tasks/
+    └── reconcile-bug/
+        ├── task.toml
+        ├── instruction.md
+        ├── environment/
+        │   ├── Dockerfile
+        │   └── reconcile.py
+        ├── solution/
+        │   ├── solve.sh
+        │   └── hack.sh
+        └── tests/
+            └── test.sh
+\`\`\`
 
-Do not commit API keys, `.env` files, virtual environments, Docker images, or unrelated raw job data. Keep the evidence files needed to reproduce and audit the six trials.
+### Current GitHub hygiene findings
 
----
+- The repository is public and the connected account has push/admin permission.
+- No \`.env\`, virtual environment, raw \`jobs/\` directory, API-key file, or other obvious credential file appears in the current default-branch tree.
+- \`.gitignore\` excludes \`.env\`, \`.venv/\`, \`venv/\`, Python cache files, \`jobs/\`, and Docker data. Local Harbor helper folders \`.uv-bin/\`, \`.uv-tools/\`, and \`.uv-cache/\` are also excluded.
+- The repository does **not** yet contain actual \`result.json\` or \`trajectory.json\` evidence files in \`jobs_summary/\`.
+- The repository does **not** yet contain an exported AI transcript in \`ai_transcripts/\`.
+- The repository does **not** yet contain a Loom or unlisted YouTube video URL.
+- The ablation fixture described above is not yet committed to \`main\`.
 
-## 8. Reproduction commands
+This audit covers the current published tree. It is not a guarantee that no secret was ever present in an earlier commit; review repository history and rotate any key that may have been committed.
 
-Run commands from the repository root. Ensure Docker Desktop is running and the relevant provider key is available in the shell environment.
+## 9. Reproduction
 
-**Sanity checks**
+Run from the repository root with Docker Desktop running and Harbor installed:
 
-```bash
+\`\`\`bash
 harbor run --path ./tasks/reconcile-bug --agent nop
 harbor run --path ./tasks/reconcile-bug --agent oracle
-```
+\`\`\`
 
-**Baseline — binary verifier must be active**
+The LLM experiment commands depend on a working provider key and available quota. Do not commit keys or place them in command history. Run each distinct trial sequentially, with concurrency 1, and retain the actual Harbor \`result.json\` and \`trajectory.json\` files. Do not count rate-limit or authentication exceptions as agent failures.
 
-Harbor `0.26.0` treats `-k` as attempts per task. Run each distinct trial as its own one-attempt job. The smaller completion cap below is intended to reduce Groq's request-token budget pressure; verify the provider accepts the parameter.
+## 10. Submission readiness
 
-```bash
-harbor run --path ./tasks/reconcile-bug \
-  --agent terminus-2 \
-  --model groq/openai/gpt-oss-120b \
-  --agent-kwarg reasoning_effort=low \
-  --agent-kwarg proactive_summarization_threshold=3000 \
-  --agent-kwarg 'llm_call_kwargs={"max_completion_tokens":1024}' \
-  --agent-kwarg disable_web_search=true \
-  --n-concurrent 1 \
-  --job-name baseline-01
-```
+- [x] Three-bug task scaffold and agent-facing instructions are present.
+- [x] Reference solution and deliberate fixed-output hack script are present.
+- [x] Weighted randomized verifier is present.
+- [x] Historical binary \`nop = 0.000\` and \`oracle = 1.000\` sanity outcomes were observed.
+- [x] A concrete Baseline failure trajectory was inspected locally.
+- [ ] Three valid, consistently configured Baseline trials and artifacts committed.
+- [ ] One evidence-based Ablation change committed and three valid Ablation trials completed.
+- [ ] All six implementations graded under both binary and dense rewards.
+- [ ] Binary and dense means and group-relative advantages calculated.
+- [ ] Final dense-verifier \`nop\`, \`oracle\`, partial-oracle, and \`hack.sh\` checks run and captured.
+- [ ] Actual Baseline and Ablation \`result.json\` / \`trajectory.json\` files committed under \`jobs_summary/\`.
+- [ ] Codex transcript exported, sanitized, and committed under \`ai_transcripts/\`.
+- [ ] Five-minute unedited walkthrough recorded and linked.
 
-Repeat with `--job-name baseline-02` and `--job-name baseline-03` only after each preceding run finishes. A provider exception is not a completed trial.
-
-**Ablation — same agent/model, after exactly one documented task change**
-
-```bash
-harbor run --path ./tasks/reconcile-bug \
-  --agent terminus-2 \
-  --model groq/openai/gpt-oss-120b \
-  -k 3 -n 1
-```
-
-After both experiment groups, switch to the dense verifier, run the full calibration and anti-cheat checks, copy actual evidence into `jobs_summary/`, and complete the tables above.
-
----
-
-## 9. Submission checklist
-
-- [x] Harbor installed locally (`0.26.0`).
-- [x] Docker daemon verified running.
-- [x] Initial binary `nop` calibration observed at 0.000.
-- [x] Initial binary `oracle` calibration observed at 1.000.
-- [ ] Three actual Baseline LLM trials completed and artifacts saved.
-- [ ] Baseline trajectory inspected and documented.
-- [ ] Exactly one controlled Ablation change documented.
-- [ ] Three actual Ablation LLM trials completed and artifacts saved.
-- [ ] Dense rewards applied to the six saved trial implementations.
-- [ ] Dense `nop`, `oracle`, partial-oracle, and anti-cheat checks executed.
-- [ ] Binary and dense means and advantages calculated.
-- [ ] Codex transcript exported and sanitized.
-- [ ] Five-minute Loom walkthrough recorded and linked.
-- [ ] Final GitHub repository audited for secrets and temporary files.
+**Submission note:** this repository can be shared as a transparent implementation snapshot, but it should not be represented as a completed take-home until the unchecked experiment, evidence, anti-cheat, transcript, and video items above are fulfilled.
