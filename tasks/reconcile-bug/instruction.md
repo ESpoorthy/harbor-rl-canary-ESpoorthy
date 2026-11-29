@@ -35,3 +35,8 @@ Print a JSON object containing exactly the following required fields:
 Use a numeric total for `total_valid_amount`. The output must be valid JSON.
 
 Do not modify files outside the application unless required by the task environment.
+
+## Smoke-test fixture
+
+An example CSV is available at \`/app/sample.csv\`. Use it to smoke-test the command-line interface and inspect the JSON output after implementing the solution. The sample is not exhaustive; also validate timezone-aware duplicate IDs, malformed rows, and accurate monetary totals.
+
