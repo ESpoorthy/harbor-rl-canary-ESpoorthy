@@ -4,7 +4,7 @@
 
 A Harbor coding task built around a deliberately faulty Python payment-reconciliation CLI. The agent is asked to repair three defects of increasing difficulty. The verifier awards independent partial credit and uses randomized inputs to make a fixed-output shortcut less useful.
 
-> **Evaluation status (29 November 2026): implementation prepared; experiment evidence incomplete.** This repository is an honest snapshot of the task and verifier code. It is **not yet a complete take-home submission**: the required three-trial Baseline and three-trial Ablation groups, committed result/trajectory artifacts, final anti-cheat proof, transcript export, and walkthrough video are still outstanding. No missing scores or evidence are fabricated.
+> **Evaluation status (3 December 2026): implementation prepared; experiment evidence incomplete.** This repository is an honest snapshot of the task and verifier code. It is **not yet a complete take-home submission**: the required three-trial Baseline and three-trial Ablation groups, committed result/trajectory artifacts, final anti-cheat proof, transcript export, and walkthrough video are still outstanding. No missing scores or evidence are fabricated.
 
 | Resource | Link / status |
 |---|---|
